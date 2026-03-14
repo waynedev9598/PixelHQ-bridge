@@ -4,10 +4,12 @@ import { SessionManager } from './session.js';
 import { BroadcastServer } from './websocket.js';
 import { BonjourAdvertiser } from './bonjour.js';
 import { AuthManager } from './auth.js';
+import { TunnelManager } from './tunnel.js';
 import { parseJsonlLine, transformToPixelEvents } from './parser.js';
 import { createAgentEvent } from './pixel-events.js';
 import { config } from './config.js';
 import { logger } from './logger.js';
+import type { TunnelInfo } from './tunnel.js';
 
 export interface PreflightResult {
   claudeDir: string;
@@ -27,6 +29,7 @@ export class PixelOfficeBridge {
   private authManager: AuthManager;
   private server: BroadcastServer;
   private bonjour: BonjourAdvertiser;
+  private tunnel: TunnelManager;
   private isRunning: boolean;
 
   constructor() {
@@ -35,7 +38,34 @@ export class PixelOfficeBridge {
     this.authManager = new AuthManager();
     this.server = new BroadcastServer(this.authManager);
     this.bonjour = new BonjourAdvertiser();
+    this.tunnel = new TunnelManager();
     this.isRunning = false;
+  }
+
+  /** Public WebSocket URL when the tunnel is active, null otherwise */
+  get publicUrl(): string | null {
+    return this.tunnel.publicUrl;
+  }
+
+  /** Whether the public tunnel is currently running */
+  get isPublicAccessActive(): boolean {
+    return this.tunnel.isActive;
+  }
+
+  /** Start the public internet tunnel. Safe to call after start(). */
+  async startPublicTunnel(): Promise<TunnelInfo> {
+    const info = await this.tunnel.start();
+
+    this.tunnel.on('closed', () => {
+      logger.info('Public network access disabled');
+    });
+
+    return info;
+  }
+
+  /** Stop the public internet tunnel without stopping the bridge. */
+  async stopPublicTunnel(): Promise<void> {
+    await this.tunnel.stop();
   }
 
   /** Run pre-flight validation without starting anything */
@@ -80,6 +110,15 @@ export class PixelOfficeBridge {
       this.sessionManager.startReaper();
 
       this.isRunning = true;
+
+      if (config.publicAccess) {
+        try {
+          await this.startPublicTunnel();
+          logger.info(`\u2713 Public tunnel active: ${this.tunnel.publicUrl}`);
+        } catch (err) {
+          logger.error('Tunnel', `Could not start public tunnel: ${(err as Error).message}`);
+        }
+      }
 
       logger.verbose('Bridge', `Claude dir: ${config.claudeDir} (${config.claudeDirResolvedVia})`);
       logger.verbose('Bridge', `Watching: ${config.projectsDir}`);
@@ -173,6 +212,7 @@ export class PixelOfficeBridge {
   async stop(): Promise<void> {
     this.isRunning = false;
 
+    await this.tunnel.stop();
     await this.watcher.stop();
     this.bonjour.stop();
     await this.server.stop();
