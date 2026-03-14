@@ -41,6 +41,7 @@ if (args.includes('--help') || args.includes('-h')) {
   Options
     --port <number>       WebSocket server port (default: 8765)
     --claude-dir <path>   Path to Claude config directory
+    --public              Enable public network access via tunnel
     --yes, -y             Skip interactive prompts (non-interactive mode)
     --verbose             Show detailed debug logging
     --help, -h            Show this help message
@@ -54,6 +55,8 @@ if (args.includes('--help') || args.includes('-h')) {
     $ npx pixelhq
     $ npx pixelhq --yes
     $ npx pixelhq --port 9999
+    $ npx pixelhq --public
+    $ npx pixelhq --yes --public
     $ npx pixelhq --verbose
     $ pixelhq --claude-dir ~/.config/claude
 `);
@@ -75,6 +78,7 @@ if (args.includes('--version') || args.includes('-v')) {
 
 const isNonInteractive = args.includes('--yes') || args.includes('-y');
 const isVerbose = args.includes('--verbose');
+const isPublicCli = args.includes('--public');
 
 async function main(): Promise<void> {
   const { logger } = await import('../src/logger.js');
@@ -83,7 +87,7 @@ async function main(): Promise<void> {
   const { PixelOfficeBridge } = await import('../src/index.js');
 
   if (isNonInteractive) {
-    await startBridge(PixelOfficeBridge, logger);
+    await startBridge(PixelOfficeBridge, logger, isPublicCli);
     return;
   }
 
@@ -94,7 +98,7 @@ async function showInteractiveMenu(
   PixelOfficeBridge: typeof import('../src/index.js').PixelOfficeBridge,
   logger: typeof import('../src/logger.js').logger,
 ): Promise<void> {
-  const { select, input } = await import('@inquirer/prompts');
+  const { select, input, confirm } = await import('@inquirer/prompts');
 
   console.log('');
   console.log(`  ${pkg.name} v${pkg.version}`);
@@ -112,26 +116,60 @@ async function showInteractiveMenu(
   console.log('  \u2022 Only devices you pair with a one-time code can connect');
   console.log('  \u2022 No code content, file paths, or commands are transmitted');
   console.log('  \u2022 Only activity types are sent (e.g. "thinking", "reading file")');
-  console.log('  \u2022 All communication stays on your local network');
+  console.log('  \u2022 All communication stays on your local network by default');
   console.log('  \u2022 Open source \u2014 github.com/waynedev9598/PixelHQ-bridge');
   console.log('  \u2022 Every release is provenance-verified on npm');
   console.log('');
 
   let customPort: number | undefined;
   let customClaudeDir: string | undefined;
+  let enablePublic: boolean = isPublicCli;
 
   while (true) {
+    const publicLabel = enablePublic
+      ? 'Public network access: ON  (disable)'
+      : 'Public network access: OFF (enable)';
+
     const choice = await select({
       message: 'What would you like to do?',
       choices: [
         { name: 'Start bridge', value: 'start' },
         { name: 'Configure options', value: 'configure' },
+        { name: publicLabel, value: 'toggle_public' },
         { name: 'Exit', value: 'exit' },
       ],
     });
 
     if (choice === 'exit') {
       process.exit(0);
+    }
+
+    if (choice === 'toggle_public') {
+      if (!enablePublic) {
+        // Turning public access ON — show a brief warning first
+        console.log('');
+        console.log('  Public network access uses localtunnel to create a');
+        console.log('  temporary public URL for your WebSocket server.');
+        console.log('');
+        console.log('  \u2022 Your bridge becomes reachable from anywhere on the internet');
+        console.log('  \u2022 Existing token authentication still protects all connections');
+        console.log('  \u2022 Only privacy-stripped activity metadata is ever transmitted');
+        console.log('  \u2022 Traffic is routed via localtunnel.me servers');
+        console.log('  \u2022 The tunnel closes automatically when the bridge stops');
+        console.log('');
+
+        const confirmed = await confirm({
+          message: 'Enable public network access?',
+          default: false,
+        });
+        enablePublic = confirmed;
+      } else {
+        enablePublic = false;
+        console.log('');
+        console.log('  Public network access disabled.');
+        console.log('');
+      }
+      continue;
     }
 
     if (choice === 'configure') {
@@ -177,7 +215,7 @@ async function showInteractiveMenu(
     }
 
     if (choice === 'start') {
-      await startBridge(PixelOfficeBridge, logger);
+      await startBridge(PixelOfficeBridge, logger, enablePublic);
       return;
     }
   }
@@ -186,7 +224,8 @@ async function showInteractiveMenu(
 async function startBridge(
   PixelOfficeBridge: typeof import('../src/index.js').PixelOfficeBridge,
   logger: typeof import('../src/logger.js').logger,
-): Promise<void> {
+  enablePublic = false,
+): Promise<InstanceType<typeof PixelOfficeBridge>> {
   const bridge = new PixelOfficeBridge();
 
   // Pre-flight checks
@@ -225,6 +264,18 @@ async function startBridge(
     process.exit(1);
   }
 
+  // Start public tunnel if requested from interactive menu
+  // (--public flag case is handled inside bridge.start() via config.publicAccess)
+  if (enablePublic && !bridge.isPublicAccessActive) {
+    try {
+      logger.info('\u25CB Starting public tunnel...');
+      const tunnelInfo = await bridge.startPublicTunnel();
+      logger.info(`\u2713 Public tunnel active: ${tunnelInfo.wsUrl}`);
+    } catch (err) {
+      logger.error('Tunnel', `Could not start public tunnel: ${(err as Error).message}`);
+    }
+  }
+
   // Show pairing code
   const code = bridge.pairingCode;
   logger.blank();
@@ -234,10 +285,29 @@ async function startBridge(
   console.log('  \u2551  Enter this code in the iOS app to    \u2551');
   console.log('  \u2551  connect. Code regenerates on restart. \u2551');
   console.log('  \u255A\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u255D');
+
+  if (bridge.isPublicAccessActive) {
+    logger.blank();
+    console.log('  \u2554\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2557');
+    console.log('  \u2551     \uD83C\uDF10 Public Network Access: ON      \u2551');
+    console.log('  \u2551                                       \u2551');
+    const url = bridge.publicUrl ?? '';
+    // Truncate long URLs to fit the box
+    const displayUrl = url.length > 37 ? url.slice(0, 34) + '...' : url.padEnd(37);
+    console.log(`  \u2551  ${displayUrl}  \u2551`);
+    console.log('  \u2551                                       \u2551');
+    console.log('  \u2551  Use this URL in the iOS app instead  \u2551');
+    console.log('  \u2551  of the local IP when off-network.    \u2551');
+    console.log('  \u2551  Auth token still required to connect.\u2551');
+    console.log('  \u255A\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u255D');
+  }
+
   logger.blank();
   logger.info('Waiting for Claude Code activity...');
   logger.info('Press Ctrl+C to stop');
   logger.blank();
+
+  return bridge;
 }
 
 main().catch((err) => {

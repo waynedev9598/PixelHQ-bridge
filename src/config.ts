@@ -96,6 +96,7 @@ export const config = {
   authTokenFile: join(resolved.claudeDir, 'pixel-office-auth.json'),
   verbose: hasCliFlag('verbose'),
   nonInteractive: hasCliFlag('yes') || hasCliFlag('y') || process.env.CI === 'true',
+  publicAccess: hasCliFlag('public'),
 } as const;
 
 // ---------------------------------------------------------------------------
